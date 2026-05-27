@@ -1,6 +1,7 @@
 #include <bitops.h>
 #include <env.h>
 #include <pmap.h>
+#include <printk.h>
 #include <smp.h>
 
 /* Lab 2 Key Code "tlb_invalidate" */
@@ -18,11 +19,24 @@ void tlb_invalidate_local(u_int asid, u_long va)
 
 static void tlb_shootdown(u_int asid, u_int va)
 {
+	u_int count = ++thiscpu()->cpu_tlb_shootdown_count;
+	if (count <= 8) {
+		printk("[%d] tlb shootdown via mailbox/polling count=%u asid=%u va=%08x\n",
+		       smp_cpu_index(), count, asid, va);
+	}
 	tlb_invalidate_local(asid, va);
 }
 
 void tlb_invalidate(u_int asid, u_long va)
 {
+	static u_int tlb_invalidate_count[NR_CPUS];
+	int cpu = smp_cpu_index();
+	u_int count = ++tlb_invalidate_count[cpu];
+
+	if (count <= 8) {
+		printk("[%d] tlb invalidate broadcast via mailbox/polling count=%u asid=%u va=%08x\n",
+		       cpu, count, asid, va);
+	}
 	tlb_invalidate_local(asid, va);
 	smp_group_function_call(tlb_shootdown, asid, va);
 }

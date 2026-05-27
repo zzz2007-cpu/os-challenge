@@ -4,9 +4,8 @@
 #include <mmu.h>
 #include <printk.h>
 #include <queue.h>
+#include <smp.h>
 #include <types.h>
-
-extern Pde *cur_pgdir;
 
 LIST_HEAD(Page_list, Page);
 /*

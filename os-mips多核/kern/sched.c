@@ -6,6 +6,16 @@
 
 static spinlock_t sched_lock;
 
+void sched_lock_acquire(void)
+{
+	spin_lock(&sched_lock);
+}
+
+void sched_lock_release(void)
+{
+	spin_unlock(&sched_lock);
+}
+
 /* Overview:
  *   Implement a round-robin scheduling to select a runnable env and schedule it using 'env_run'.
  *
@@ -20,8 +30,7 @@ static spinlock_t sched_lock;
  */
 void schedule(int yield)
 {
-	static int count = 0; // remaining time slices of current env
-	struct Env *e = curenv;
+	struct Env *e;
 
 	/* We always decrease the 'count' by 1.
 	 *
@@ -40,31 +49,48 @@ void schedule(int yield)
 	 *   'TAILQ_FIRST', 'TAILQ_REMOVE', 'TAILQ_INSERT_TAIL'
 	 */
 	/* Exercise 3.12: Your code here. */
-	count--;
-	if (yield || count <= 0 || e == NULL || e->env_status != ENV_RUNNABLE)
-	{
-		spin_lock(&sched_lock);
-		if (e != NULL && e->env_status == ENV_RUNNABLE)
-		{
-			TAILQ_REMOVE(&env_sched_list, e, env_sched_link);
-			TAILQ_INSERT_TAIL(&env_sched_list, e, env_sched_link);
+	for (;;) {
+		int cpu = smp_cpu_index();
+		smp_poll_ipi();
+		e = curenv;
+		thiscpu()->cpu_sched_count--;
+
+		if (!yield && thiscpu()->cpu_sched_count > 0 && e != NULL &&
+		    e->env_status == ENV_RUNNABLE && e->env_cpu_id == cpu) {
+			env_run(e);
 		}
-		e = TAILQ_FIRST(&env_sched_list);
-		while (e != NULL &&
-		       ((e->env_cpu_id != ENV_NOT_RUNNING_ON_CPU &&
-		         e->env_cpu_id != smp_cpu_index()) ||
-		        (e->env_pinned_cpu != ENV_CPU_ANY &&
-		         e->env_pinned_cpu != smp_cpu_index())))
-		{
-			e = TAILQ_NEXT(e, env_sched_link);
+
+		sched_lock_acquire();
+		if (e != NULL && e->env_cpu_id == cpu) {
+			e->env_cpu_id = ENV_NOT_RUNNING_ON_CPU;
+			if (e->env_status == ENV_RUNNABLE) {
+				TAILQ_REMOVE(&env_sched_list, e, env_sched_link);
+				TAILQ_INSERT_TAIL(&env_sched_list, e, env_sched_link);
+			}
 		}
-		if (e == NULL)
-		{
-			spin_unlock(&sched_lock);
-			panic("schedule: no runnable envs");
+
+		TAILQ_FOREACH(e, &env_sched_list, env_sched_link) {
+			if (e->env_status != ENV_RUNNABLE) {
+				continue;
+			}
+			if (e->env_cpu_id != ENV_NOT_RUNNING_ON_CPU) {
+				continue;
+			}
+			if (e->env_pinned_cpu != ENV_CPU_ANY && e->env_pinned_cpu != cpu) {
+				continue;
+			}
+			e->env_cpu_id = cpu;
+			thiscpu()->cpu_sched_count = e->env_pri;
+			sched_lock_release();
+			env_run(e);
 		}
-		count = e->env_pri;
-		spin_unlock(&sched_lock);
+
+		curenv = NULL;
+		cur_pgdir = NULL;
+		sched_lock_release();
+		for (volatile int i = 0; i < 10000; i++) {
+			smp_poll_ipi();
+			asm volatile("nop");
+		}
 	}
-	env_run(e);
 }

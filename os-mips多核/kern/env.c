@@ -9,7 +9,6 @@
 
 struct Env envs[NENV] __attribute__((aligned(PAGE_SIZE))); // All environments
 
-struct Env *curenv = NULL;			  // the current env
 static struct Env_list env_free_list; // Free list
 
 // Invariant: 'env' in 'env_sched_list' iff. 'env->env_status' is 'RUNNABLE'.
@@ -467,10 +466,14 @@ void env_free(struct Env *e)
 	/* Hint: invalidate page directory in TLB */
 	tlb_invalidate(e->env_asid, UVPT + (PDX(UVPT) << PGSHIFT));
 	/* Hint: return the environment to the free list. */
+	sched_lock_acquire();
+	if (e->env_status == ENV_RUNNABLE) {
+		TAILQ_REMOVE(&env_sched_list, (e), env_sched_link);
+	}
 	e->env_status = ENV_FREE;
 	e->env_cpu_id = ENV_NOT_RUNNING_ON_CPU;
+	sched_lock_release();
 	LIST_INSERT_HEAD((&env_free_list), (e), env_link);
-	TAILQ_REMOVE(&env_sched_list, (e), env_sched_link);
 }
 
 /* Overview:
@@ -536,12 +539,10 @@ void env_run(struct Env *e)
 		       curenv->env_id, curenv->env_tf.cp0_epc, curenv->env_tf.regs[29]);
 	}
 	curenv->env_runs++; // lab6
-	cpu_locals[smp_cpu_index()].curenv = curenv;
 
 	/* Step 3: Change 'cur_pgdir' to 'curenv->env_pgdir', switching to its address space. */
 	/* Exercise 3.8: Your code here. (1/2) */
 	cur_pgdir = curenv->env_pgdir;
-	cpu_locals[smp_cpu_index()].cur_pgdir = cur_pgdir;
 	/* Step 4: Use 'env_pop_tf' to restore the curenv's saved context (registers) and return/go
 	 * to user mode.
 	 *

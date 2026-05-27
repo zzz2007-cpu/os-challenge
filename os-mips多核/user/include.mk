@@ -11,7 +11,7 @@ USERLIB              := entry.o \
 			ipc.o
 
 ifeq ($(call lab-ge,5), true)
-	INITAPPS     += sh.x devtst.x fstest.x
+	INITAPPS     += sh.x smptest.x devtst.x fstest.x
 	USERLIB      += fd.o \
 			pageref.o \
 			file.o \

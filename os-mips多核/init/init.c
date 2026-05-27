@@ -56,8 +56,12 @@ void mips_init(u_int argc, char **argv, char **penv, u_int ram_low_size)
 
 	// lab3/lab5:
 #if !defined(LAB) || LAB >= 5
-	ENV_CREATE(user_sh);
-	ENV_CREATE(fs_serv);  // This must be the second env for fsipc.
+	struct Env *shell = ENV_CREATE(user_sh);
+	shell->env_pinned_cpu = 0;
+	struct Env *fs = ENV_CREATE(fs_serv);  // This must be the second env for fsipc.
+	fs->env_pinned_cpu = 0;
+	ENV_CREATE(user_smptest);
+	ENV_CREATE(user_smptest);
 #else
 	ENV_CREATE_PRIORITY(user_bare_loop, 1);
 	ENV_CREATE_PRIORITY(user_bare_loop, 2);
@@ -77,6 +81,7 @@ void mips_init(u_int argc, char **argv, char **penv, u_int ram_low_size)
 	// ENV_CREATE(user_devtst);
 
 	// lab3:
+	smp_start_schedulers();
 	schedule(0);
 	halt();
 }

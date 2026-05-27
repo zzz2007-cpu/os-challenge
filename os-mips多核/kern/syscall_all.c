@@ -7,8 +7,6 @@
 #include <smp.h>
 #include <syscall.h>
 
-extern struct Env *curenv;
-
 /* Overview:
  * 	This function is used to print a character on screen.
  *
@@ -347,19 +345,23 @@ int sys_set_env_status(u_int envid, u_int status)
 	}
 	/* Step 3: Update 'env_sched_list' if the 'env_status' of 'env' is being changed. */
 	/* Exercise 4.14: Your code here. (3/3) */
+	sched_lock_acquire();
 	if (env->env_status != status)
 	{
 		if (status == ENV_RUNNABLE)
 		{
+			env->env_cpu_id = ENV_NOT_RUNNING_ON_CPU;
 			TAILQ_INSERT_TAIL(&env_sched_list, env, env_sched_link);
 		}
 		else
 		{
+			env->env_cpu_id = ENV_NOT_RUNNING_ON_CPU;
 			TAILQ_REMOVE(&env_sched_list, env, env_sched_link);
 		}
 	}
 	/* Step 4: Set the 'env_status' of 'env'. */
 	env->env_status = status;
+	sched_lock_release();
 
 	/* Step 5: Use 'schedule' with 'yield' set if ths 'env' is 'curenv'. */
 	if (env == curenv)
@@ -437,8 +439,11 @@ int sys_ipc_recv(u_int dstva)
 	/* Step 4: Set the status of 'curenv' to 'ENV_NOT_RUNNABLE' and remove it from
 	 * 'env_sched_list'. */
 	/* Exercise 4.8: Your code here. (3/8) */
+	sched_lock_acquire();
 	curenv->env_status = ENV_NOT_RUNNABLE;
+	curenv->env_cpu_id = ENV_NOT_RUNNING_ON_CPU;
 	TAILQ_REMOVE(&env_sched_list, curenv, env_sched_link);
+	sched_lock_release();
 	/* Step 5: Give up the CPU and block until a message is received. */
 	((struct Trapframe *)smp_kstacktop() - 1)->regs[2] = 0;
 	schedule(1);
@@ -497,8 +502,11 @@ int sys_ipc_try_send(u_int envid, u_int value, u_int srcva, u_int perm)
 	/* Step 5: Set the target's status to 'ENV_RUNNABLE' again and insert it to the tail of
 	 * 'env_sched_list'. */
 	/* Exercise 4.8: Your code here. (7/8) */
+	sched_lock_acquire();
 	e->env_status = ENV_RUNNABLE;
+	e->env_cpu_id = ENV_NOT_RUNNING_ON_CPU;
 	TAILQ_INSERT_TAIL(&env_sched_list, e, env_sched_link);
+	sched_lock_release();
 	/* Step 6: If 'srcva' is not zero, map the page at 'srcva' in 'curenv' to 'e->env_ipc_dstva'
 	 * in 'e'. */
 	/* Return -E_INVAL if 'srcva' is not zero and not mapped in 'curenv'. */

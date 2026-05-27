@@ -10,13 +10,17 @@
 static u_long memsize; /* Maximum physical address 总物理内存的字节数*/
 u_long npage;		   /* Amount of memory(in pages) 总物理页数*/
 
-Pde *cur_pgdir; // 当前页的目录
-
 struct Page *pages;	   // 一个大数组，数组中每一个元素对应一个物理页的管理信息，不是物理页本身
 static u_long freemem; // 启动阶段下一个还没被分配的内核虚拟地址
 
 struct Page_list page_free_list; /* Free list of physical pages空闲物理页链表 */
 static spinlock_t page_free_lock;
+static spinlock_t pmap_lock;
+
+static int pgdir_walk_nolock(Pde *pgdir, u_long va, int create, Pte **ppte);
+static struct Page *page_lookup_nolock(Pde *pgdir, u_long va, Pte **ppte);
+static void page_decref_nolock(struct Page *pp);
+static void page_remove_nolock(Pde *pgdir, u_int asid, u_long va);
 
 /* Overview:
  *   Use '_memsize' from bootloader to initialize 'memsize' and
@@ -192,7 +196,7 @@ void page_free(struct Page *pp)
  *   whether this function succeeds or not.
  */
 // 是干什么的？根据虚拟地址va，找到它对应的二级页表pte
-static int pgdir_walk(Pde *pgdir, u_long va, int create, Pte **ppte)
+static int pgdir_walk_nolock(Pde *pgdir, u_long va, int create, Pte **ppte)
 {
 	Pde *pgdir_entryp; // 指向一级页表的某个页目录项
 	struct Page *pp;   // 如果要新建页表，就用它指向新分配的那个物理页
@@ -247,20 +251,23 @@ int page_insert(Pde *pgdir, u_int asid, struct Page *pp, u_long va, u_int perm)
 {
 	// asid是地址空间ID，用于TLB,pp是要映射的物理页，va是虚拟地址，perm是权限位
 	Pte *pte;
+	int r = 0;
 
+	spin_lock(&pmap_lock);
 	/* Step 1: Get corresponding page table entry. */
-	pgdir_walk(pgdir, va, 0, &pte);
+	pgdir_walk_nolock(pgdir, va, 0, &pte);
 
 	if (pte && (*pte & PTE_V)) // 如果这个页表项已经有效
 	{
 		if (pa2page(PTE_ADDR(*pte)) != pp) // 如果原来映射的不是pp
 		{
-			page_remove(pgdir, asid, va); // 删掉
+			page_remove_nolock(pgdir, asid, va); // 删掉
 		}
 		else
 		{
 			tlb_invalidate(asid, va); // 如果原来映射的就是pp，就更新权限
 			*pte = page2pa(pp) | perm | PTE_C_CACHEABLE | PTE_V;
+			spin_unlock(&pmap_lock);
 			return 0;
 		}
 	}
@@ -271,15 +278,18 @@ int page_insert(Pde *pgdir, u_int asid, struct Page *pp, u_long va, u_int perm)
 	/* Step 3: Re-get or create the page table entry. */
 	/* If failed to create, return the error. */
 	/* Exercise 2.7: Your code here. (2/3) */
-	int r;
-	r = pgdir_walk(pgdir, va, 1, &pte);
+	r = pgdir_walk_nolock(pgdir, va, 1, &pte);
 	if (r < 0)
+	{
+		spin_unlock(&pmap_lock);
 		return r;
+	}
 	/* Step 4: Insert the page to the page table entry with 'perm | PTE_C_CACHEABLE | PTE_V'
 	 * and increase its 'pp_ref'. */
 	/* Exercise 2.7: Your code here. (3/3) */
 	*pte = page2pa(pp) | perm | PTE_C_CACHEABLE | PTE_V;
 	pp->pp_ref++;
+	spin_unlock(&pmap_lock);
 	return 0;
 }
 
@@ -289,13 +299,13 @@ int page_insert(Pde *pgdir, u_int asid, struct Page *pp, u_long va, u_int perm)
   Post-Condition:
 	Return a pointer to corresponding Page, and store it's page table entry to *ppte.
 	If `va` doesn't mapped to any Page, return NULL.*/
-struct Page *page_lookup(Pde *pgdir, u_long va, Pte **ppte) // 给你一个虚拟地址，查到现在映射到哪一块物理内存
+static struct Page *page_lookup_nolock(Pde *pgdir, u_long va, Pte **ppte)
 {
 	struct Page *pp;
 	Pte *pte;
 
 	/* Step 1: Get the page table entry. */
-	pgdir_walk(pgdir, va, 0, &pte); // 去看看有没有等登记信息
+	pgdir_walk_nolock(pgdir, va, 0, &pte); // 去看看有没有等登记信息
 
 	/* Hint: Check if the page table entry doesn't exist or is not valid. */
 	if (pte == NULL || (*pte & PTE_V) == 0) // 页表不存在或者有登记，但是无效映射
@@ -313,13 +323,23 @@ struct Page *page_lookup(Pde *pgdir, u_long va, Pte **ppte) // 给你一个虚�
 
 	return pp;
 }
+
+struct Page *page_lookup(Pde *pgdir, u_long va, Pte **ppte) // 给你一个虚拟地址，查到现在映射到哪一块物理内存
+{
+	struct Page *pp;
+
+	spin_lock(&pmap_lock);
+	pp = page_lookup_nolock(pgdir, va, ppte);
+	spin_unlock(&pmap_lock);
+	return pp;
+}
 /* End of Key Code "page_lookup" */
 
 /* Overview:
  *   Decrease the 'pp_ref' value of Page 'pp'.
  *   When there's no references (mapped virtual address) to this page, release it.
  */
-void page_decref(struct Page *pp) // 把这个物理页的引用次数减一，如果减去完后变成了0，说明没人用了，释放
+static void page_decref_nolock(struct Page *pp)
 {
 	assert(pp->pp_ref > 0);
 
@@ -330,27 +350,41 @@ void page_decref(struct Page *pp) // 把这个物理页的引用次数减一，�
 	}
 }
 
+void page_decref(struct Page *pp) // 把这个物理页的引用次数减一，如果减去完后变成了0，说明没人用了，释放
+{
+	spin_lock(&pmap_lock);
+	page_decref_nolock(pp);
+	spin_unlock(&pmap_lock);
+}
+
 /* Lab 2 Key Code "page_remove" */
 // Overview:
 //   Unmap the physical page at virtual address 'va'.
-void page_remove(Pde *pgdir, u_int asid, u_long va) // 把va这个虚拟地址的映射删掉
+static void page_remove_nolock(Pde *pgdir, u_int asid, u_long va)
 {
 	Pte *pte;
 
 	/* Step 1: Get the page table entry, and check if the page table entry is valid. */
-	struct Page *pp = page_lookup(pgdir, va, &pte);
+	struct Page *pp = page_lookup_nolock(pgdir, va, &pte);
 	if (pp == NULL)
 	{
 		return;
 	}
 
 	/* Step 2: Decrease reference count on 'pp'. */
-	page_decref(pp);
+	page_decref_nolock(pp);
 
 	/* Step 3: Flush TLB. */
 	*pte = 0;
 	tlb_invalidate(asid, va);
 	return;
+}
+
+void page_remove(Pde *pgdir, u_int asid, u_long va) // 把va这个虚拟地址的映射删掉
+{
+	spin_lock(&pmap_lock);
+	page_remove_nolock(pgdir, asid, va);
+	spin_unlock(&pmap_lock);
 }
 /* End of Key Code "page_remove" */
 

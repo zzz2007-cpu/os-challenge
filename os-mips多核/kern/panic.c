@@ -27,9 +27,6 @@ void _panic(const char *file, int line, const char *func, const char *fmt, ...) 
 
 #if !defined(LAB) || LAB >= 3
 	extern struct Env envs[];
-	extern struct Env *curenv;
-	extern struct Pde *cur_pgdir;
-
 	if ((u_long)curenv >= KERNBASE) {
 		printk("curenv:    %x (id = 0x%x, off = %d)\n", curenv, curenv->env_id,
 		       curenv - envs);
