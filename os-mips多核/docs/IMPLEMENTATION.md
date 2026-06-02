@@ -93,7 +93,17 @@ The audited local sources and QEMU help did not confirm a trusted Malta/24Kc
 hardware IPI MMIO register or interrupt line. `../任务要求.md` leaves the IPI
 address macros as platform-dependent placeholders, and `../guide-book.pdf` did
 not provide a concrete Malta hardware IPI register path in the local keyword
-audit. No synthetic `IPI_SET` or `IPI_CLEAR` register was added.
+audit.
+
+A QEMU `v8.2.2` source audit confirms why this is true for the current run:
+Malta only creates the CPS/GIC path when `cpu_type_supports_cps_smp()` sees
+`CP0C3_CMGCR` in the selected CPU model. QEMU's 24Kc and 24Kf CPU definitions
+do not set that bit, so `-cpu 24Kc -smp 2` uses `create_cpu_without_cps()` and
+does not expose the MIPS GIC `WEDGE` register path. The GIC route exists in
+QEMU for other CPU models such as `P5600`, but using it would change the tested
+CPU model and needs a separate bring-up.
+
+No synthetic `IPI_SET` or `IPI_CLEAR` register was added.
 
 Current IPI-like behavior uses a RAM mailbox:
 

@@ -238,6 +238,44 @@ mailbox path. Local QEMU machine help exposed Malta and SMP options, but no
 trusted hardware IPI MMIO register or interrupt-line interface. The attempted
 `dumpdtb` command timed out and did not create `/tmp/malta.dtb`.
 
+Additional QEMU source audit:
+
+```sh
+git clone --depth=1 --filter=blob:none https://gitlab.com/qemu-project/qemu.git /tmp/qemu
+cd /tmp/qemu
+git fetch --depth=1 origin tag v8.2.2
+git checkout v8.2.2
+rg -n "cpu_type_supports_cps_smp|24Kc|24Kf|P5600|CP0C3_CMGCR|GIC_BASE_ADDR|GIC_SH_WEDGE_OFS|create_cps|create_cpu_without_cps" \
+  hw/mips/malta.c hw/mips/cps.c hw/intc/mips_gic.c \
+  include/hw/intc/mips_gic.h include/hw/misc/mips_cmgcr.h \
+  target/mips/cpu.c target/mips/cpu-defs.c.inc
+```
+
+Observed in QEMU `v8.2.2`, matching local `qemu-system-mipsel --version`:
+
+```text
+target/mips/cpu-defs.c.inc:203:        .name = "24Kc",
+target/mips/cpu-defs.c.inc:247:        .name = "24Kf",
+target/mips/cpu-defs.c.inc:427:        .name = "P5600",
+target/mips/cpu-defs.c.inc:437:                       (1 << CP0C3_CMGCR) | ...
+target/mips/cpu.c:664:bool cpu_type_supports_cps_smp(const char *cpu_type)
+target/mips/cpu.c:667:    return (mcc->cpu_def->CP0_Config3 & (1 << CP0C3_CMGCR)) != 0;
+include/hw/intc/mips_gic.h:24:#define GIC_BASE_ADDR           0x1bdc0000ULL
+include/hw/intc/mips_gic.h:55:#define GIC_SH_WEDGE_OFS            0x0280
+hw/intc/mips_gic.c:298:    case GIC_SH_WEDGE_OFS:
+hw/mips/malta.c:1072:    if ((ms->smp.cpus > 1) && cpu_type_supports_cps_smp(ms->cpu_type)) {
+hw/mips/malta.c:1073:        create_cps(ms, s, cbus_irq, i8259_irq);
+hw/mips/malta.c:1075:        create_cpu_without_cps(ms, s, cbus_irq, i8259_irq);
+```
+
+The 24Kc and 24Kf CPU definitions do not set `CP0C3_CMGCR`, so QEMU Malta does
+not instantiate the CPS/GIC path for the current `-cpu 24Kc -smp 2` run. The
+QEMU GIC path has a possible global interrupt `WEDGE` mechanism, but it is only
+available when Malta uses CPS/GIC, for example with CPU models that advertise
+`CP0C3_CMGCR` such as `P5600`. Switching to that route would change the CPU
+model away from the current R24K/24Kc assumption and would require a separate
+bring-up and validation pass.
+
 Conclusion: this stage does not implement or claim a hardware interrupt style
 IPI. Current IPI and remote TLB shootdown triggering remain RAM
 mailbox/polling, with logs explicitly labeled `mailbox/polling`.

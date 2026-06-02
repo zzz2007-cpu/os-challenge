@@ -104,3 +104,14 @@ interrupt-line path was confirmed from the local repository, `../任务要求.md
 `../guide-book.pdf`, QEMU machine help, or local QEMU MIPS docs. This stage
 keeps the RAM mailbox/polling path and does not claim hardware interrupt style
 IPI.
+
+Follow-up QEMU source audit: cloned the official QEMU GitLab repository,
+checked out tag `v8.2.2` to match the local Debian QEMU version, and inspected
+`hw/mips/malta.c`, `hw/mips/cps.c`, `hw/intc/mips_gic.c`,
+`include/hw/intc/mips_gic.h`, `include/hw/misc/mips_cmgcr.h`,
+`target/mips/cpu.c`, and `target/mips/cpu-defs.c.inc`. The audit confirmed
+that QEMU Malta only instantiates CPS/GIC when the selected CPU model advertises
+`CP0C3_CMGCR`; QEMU's 24Kc/24Kf definitions do not, so the current
+`-cpu 24Kc -smp 2` path cannot use the MIPS GIC `WEDGE` mechanism as hardware
+IPI. The finding is documented in `docs/TEST.md` and
+`docs/IMPLEMENTATION.md`.
